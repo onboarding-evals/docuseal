@@ -52,7 +52,7 @@ steps:
       paths:
         - "node_modules"
       key: "yarn-{{ checksum 'yarn.lock' }}"
-      name: "node_modules"
+      name: "node-modules"
     command: |
       yarn install --frozen-lockfile
       ./node_modules/eslint/bin/eslint.js "app/javascript/**/*.js"
