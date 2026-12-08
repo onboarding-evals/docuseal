@@ -59,3 +59,53 @@ steps:
     plugins:
       - docker#v5.12.0:
           image: "node:20.19.0"
+
+  - label: ":brakeman: Brakeman"
+    key: "brakeman"
+    agents:
+      queue: "linux-medium"
+    cache:
+      paths:
+        - "vendor/bundle"
+      key: "bundle-{{ checksum 'Gemfile.lock' }}"
+      name: "bundle"
+    command: |
+      apt-get update -qq
+      apt-get install -y -qq libpq-dev libyaml-dev libsqlite3-dev pkg-config
+      gem install bundler --no-document
+      bundle config set --local path vendor/bundle
+      bundle install --jobs 4 --retry 3
+      bundle exec brakeman -q --exit-on-warn
+    plugins:
+      - docker#v5.12.0:
+          image: "ruby:4.0.10"
+
+  - label: ":rspec: RSpec"
+    key: "rspec"
+    agents:
+      queue: "linux-large"
+    cache:
+      paths:
+        - "vendor/bundle"
+        - "node_modules"
+      key: "rspec-{{ checksum 'Gemfile.lock' }}-{{ checksum 'yarn.lock' }}"
+      name: "rspec-deps"
+    command: |
+      set -e
+      apk add --no-cache build-base git libpq-dev yaml-dev nodejs yarn tar zstd gzip wget unzip vips leptonica chromium
+      gem install bundler --no-document
+      bundle config set --local path vendor/bundle
+      bundle install --jobs 4 --retry 4
+      yarn install --frozen-lockfile
+      wget -O pdfium-linux.zip "https://github.com/docusealco/pdfium-binaries/releases/latest/download/pdfium-musl-$(uname -m).zip"
+      unzip -q pdfium-linux.zip -d /tmp/pdfium-linux
+      cp /tmp/pdfium-linux/lib/libpdfium.so /usr/lib/libpdfium.so
+      rm -rf pdfium-linux.zip /tmp/pdfium-linux
+      bundle exec rake db:create
+      bundle exec rake db:migrate
+      bundle exec rake assets:precompile
+      bundle exec rspec
+    plugins:
+      - docker-compose#v5.10.0:
+          run: app
+          config: ".buildkite/docker-compose.yml"
