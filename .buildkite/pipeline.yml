@@ -1,0 +1,61 @@
+# Buildkite pipeline for docuseal
+# Mirrors the lint checks from .github/workflows/ci.yml.
+# Each step pins the project's runtime versions (Ruby 4.0.10, Node 20.19.0)
+# via Docker images and installs its own dependencies.
+
+steps:
+  - label: ":cop: RuboCop"
+    key: "rubocop"
+    agents:
+      queue: "linux-medium"
+    cache:
+      paths:
+        - "vendor/bundle"
+      key: "bundle-{{ checksum 'Gemfile.lock' }}"
+      name: "bundle"
+    command: |
+      apt-get update -qq
+      apt-get install -y -qq libpq-dev libyaml-dev libsqlite3-dev pkg-config
+      gem install bundler --no-document
+      bundle config set --local path vendor/bundle
+      bundle install --jobs 4 --retry 3
+      bundle exec rubocop
+    plugins:
+      - docker#v5.12.0:
+          image: "ruby:4.0.10"
+
+  - label: ":ruby: ERB Lint"
+    key: "erblint"
+    agents:
+      queue: "linux-medium"
+    cache:
+      paths:
+        - "vendor/bundle"
+      key: "bundle-{{ checksum 'Gemfile.lock' }}"
+      name: "bundle"
+    command: |
+      apt-get update -qq
+      apt-get install -y -qq libpq-dev libyaml-dev libsqlite3-dev pkg-config
+      gem install bundler --no-document
+      bundle config set --local path vendor/bundle
+      bundle install --jobs 4 --retry 3
+      bundle exec erb_lint ./app
+    plugins:
+      - docker#v5.12.0:
+          image: "ruby:4.0.10"
+
+  - label: ":eslint: ESLint"
+    key: "eslint"
+    agents:
+      queue: "linux-medium"
+    cache:
+      paths:
+        - "node_modules"
+      key: "yarn-{{ checksum 'yarn.lock' }}"
+      name: "node_modules"
+    command: |
+      yarn install --frozen-lockfile
+      ./node_modules/eslint/bin/eslint.js "app/javascript/**/*.js"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:20.19.0"
