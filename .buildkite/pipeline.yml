@@ -2,11 +2,13 @@
 # Mirrors the checks the project's GitHub Actions CI (.github/workflows/ci.yml)
 # runs on every push. Each step runs in a container pinned to the versions the
 # project uses (Ruby 4.0.10, Node 20.19.0, Postgres 18) so it does not depend on
-# what the agent happens to have installed.
+# what the agent happens to have installed. The lint/scan steps use the glibc
+# ruby:4.0.10 image; RSpec uses the musl ruby:4.0.10-alpine image, matching the
+# project's own CI.
 #
-# Cache keys are split by libc: the lint/scan steps use the glibc ruby:4.0.10
-# image, while RSpec uses the musl ruby:4.0.10-alpine image (matching the
-# project's CI), so they must not share compiled native gems.
+# No dependency cache is configured: on these hosted agents a mounted cache
+# volume did not persist installed gems between builds (build #2's RuboCop log
+# showed every gem reinstalled despite the mount), so caching was removed.
 
 agents:
   queue: linux-small
@@ -15,10 +17,6 @@ steps:
   - label: ":rubocop: RuboCop"
     key: rubocop
     timeout_in_minutes: 20
-    cache:
-      paths:
-        - vendor/bundle
-      key: "v1-gems-{{ checksum \"Gemfile.lock\" }}"
     command: |
       docker run --rm -v "$$PWD":/app -w /app \
         -e BUNDLE_PATH=vendor/bundle \
@@ -34,10 +32,6 @@ steps:
   - label: ":lint-roller: ERB Lint"
     key: erblint
     timeout_in_minutes: 20
-    cache:
-      paths:
-        - vendor/bundle
-      key: "v1-gems-{{ checksum \"Gemfile.lock\" }}"
     command: |
       docker run --rm -v "$$PWD":/app -w /app \
         -e BUNDLE_PATH=vendor/bundle \
@@ -53,10 +47,6 @@ steps:
   - label: ":eslint: ESLint"
     key: eslint
     timeout_in_minutes: 20
-    cache:
-      paths:
-        - node_modules
-      key: "v1-node-{{ checksum \"yarn.lock\" }}"
     command: |
       docker run --rm -v "$$PWD":/app -w /app \
         node:20.19.0 bash -c '
@@ -69,10 +59,6 @@ steps:
   - label: ":brakeman: Brakeman"
     key: brakeman
     timeout_in_minutes: 25
-    cache:
-      paths:
-        - vendor/bundle
-      key: "v1-gems-{{ checksum \"Gemfile.lock\" }}"
     command: |
       docker run --rm -v "$$PWD":/app -w /app \
         -e BUNDLE_PATH=vendor/bundle \
@@ -90,11 +76,6 @@ steps:
     timeout_in_minutes: 50
     agents:
       queue: linux-medium
-    cache:
-      paths:
-        - vendor/bundle
-        - node_modules
-      key: "v1-musl-{{ checksum \"Gemfile.lock\" }}-{{ checksum \"yarn.lock\" }}"
     command: |
       set -euo pipefail
       NET="ci-$$BUILDKITE_JOB_ID"
