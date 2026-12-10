@@ -1,0 +1,118 @@
+# Buildkite pipeline for docuseal.
+# Mirrors the checks the project's GitHub Actions CI (.github/workflows/ci.yml)
+# runs on every push. Each step runs in a container pinned to the versions the
+# project uses (Ruby 4.0.10, Node 20.19.0, Postgres 18) so it does not depend on
+# what the agent happens to have installed. The lint/scan steps use the glibc
+# ruby:4.0.10 image; RSpec uses the musl ruby:4.0.10-alpine image, matching the
+# project's own CI.
+#
+# No dependency cache is configured: on these hosted agents a mounted cache
+# volume did not persist installed gems between builds (build #2's RuboCop log
+# showed every gem reinstalled despite the mount), so caching was removed.
+
+agents:
+  queue: linux-small
+
+steps:
+  - label: ":rubocop: RuboCop"
+    key: rubocop
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        -e BUNDLE_PATH=vendor/bundle \
+        ruby:4.0.10 bash -c '
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq libpq-dev >/dev/null
+          gem install bundler -q
+          bundle install --jobs 4 --retry 4
+          chmod -R a+rX vendor/bundle
+          bundle exec rubocop
+        '
+
+  - label: ":lint-roller: ERB Lint"
+    key: erblint
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        -e BUNDLE_PATH=vendor/bundle \
+        ruby:4.0.10 bash -c '
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq libpq-dev >/dev/null
+          gem install bundler -q
+          bundle install --jobs 4 --retry 4
+          chmod -R a+rX vendor/bundle
+          bundle exec erb_lint ./app
+        '
+
+  - label: ":eslint: ESLint"
+    key: eslint
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        node:20.19.0 bash -c '
+          set -euo pipefail
+          yarn install --frozen-lockfile
+          chmod -R a+rX node_modules
+          ./node_modules/eslint/bin/eslint.js "app/javascript/**/*.js"
+        '
+
+  - label: ":brakeman: Brakeman"
+    key: brakeman
+    timeout_in_minutes: 25
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        -e BUNDLE_PATH=vendor/bundle \
+        ruby:4.0.10 bash -c '
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq libpq-dev >/dev/null
+          gem install bundler -q
+          bundle install --jobs 4 --retry 4
+          chmod -R a+rX vendor/bundle
+          bundle exec brakeman -q --exit-on-warn
+        '
+
+  - label: ":rspec: RSpec"
+    key: rspec
+    timeout_in_minutes: 50
+    agents:
+      queue: linux-medium
+    command: |
+      set -euo pipefail
+      NET="ci-$$BUILDKITE_JOB_ID"
+      PG="pg-$$BUILDKITE_JOB_ID"
+      cleanup() {
+        docker rm -f "$$PG" >/dev/null 2>&1 || true
+        docker network rm "$$NET" >/dev/null 2>&1 || true
+      }
+      trap cleanup EXIT
+      docker network create "$$NET"
+      docker run -d --name "$$PG" --network "$$NET" \
+        -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=docuseal_test \
+        postgres:18
+      echo "--- Waiting for Postgres to become ready"
+      for i in $$(seq 1 30); do
+        if docker exec "$$PG" pg_isready -U postgres -d docuseal_test >/dev/null 2>&1; then
+          echo "Postgres is ready"; break
+        fi
+        sleep 2
+      done
+      docker run --rm --network "$$NET" -v "$$PWD":/app -w /app \
+        -e RAILS_ENV=test -e NODE_ENV=test -e COVERAGE=true \
+        -e BUNDLE_PATH=vendor/bundle \
+        -e DATABASE_URL="postgres://postgres:postgres@$$PG:5432/docuseal_test" \
+        ruby:4.0.10-alpine sh -c '
+          set -e
+          apk add --no-cache build-base git libpq-dev yaml-dev nodejs yarn tar zstd gzip wget unzip vips leptonica chromium
+          gem install bundler -q
+          bundle install --jobs 4 --retry 4
+          yarn install --frozen-lockfile
+          wget -q -O pdfium-linux.zip "https://github.com/docusealco/pdfium-binaries/releases/latest/download/pdfium-musl-$$(uname -m).zip"
+          unzip -q pdfium-linux.zip -d /tmp/pdfium-linux
+          cp /tmp/pdfium-linux/lib/libpdfium.so /usr/lib/libpdfium.so
+          rm -rf pdfium-linux.zip /tmp/pdfium-linux
+          chmod -R a+rX vendor/bundle node_modules
+          bundle exec rake db:create
+          bundle exec rake db:migrate
+          bundle exec rake assets:precompile
+          bundle exec rspec
+        '
