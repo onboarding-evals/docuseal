@@ -1,0 +1,63 @@
+# Buildkite pipeline for docuseal.
+# Mirrors the checks the project's GitHub Actions CI (.github/workflows/ci.yml)
+# runs on every push. Each step runs in a container pinned to the versions the
+# project uses (Ruby 4.0.10, Node 20.19.0) so it does not depend on what the
+# agent happens to have installed.
+
+agents:
+  queue: linux-small
+
+steps:
+  - label: ":rubocop: RuboCop"
+    key: rubocop
+    timeout_in_minutes: 20
+    cache:
+      paths:
+        - vendor/bundle
+      key: "v1-gems-{{ checksum \"Gemfile.lock\" }}"
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        -e BUNDLE_PATH=vendor/bundle \
+        ruby:4.0.10 bash -c '
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq libpq-dev >/dev/null
+          gem install bundler -q
+          bundle install --jobs 4 --retry 4
+          chmod -R a+rX vendor/bundle
+          bundle exec rubocop
+        '
+
+  - label: ":lint-roller: ERB Lint"
+    key: erblint
+    timeout_in_minutes: 20
+    cache:
+      paths:
+        - vendor/bundle
+      key: "v1-gems-{{ checksum \"Gemfile.lock\" }}"
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        -e BUNDLE_PATH=vendor/bundle \
+        ruby:4.0.10 bash -c '
+          set -euo pipefail
+          apt-get update -qq && apt-get install -y -qq libpq-dev >/dev/null
+          gem install bundler -q
+          bundle install --jobs 4 --retry 4
+          chmod -R a+rX vendor/bundle
+          bundle exec erb_lint ./app
+        '
+
+  - label: ":eslint: ESLint"
+    key: eslint
+    timeout_in_minutes: 20
+    cache:
+      paths:
+        - node_modules
+      key: "v1-node-{{ checksum \"yarn.lock\" }}"
+    command: |
+      docker run --rm -v "$$PWD":/app -w /app \
+        node:20.19.0 bash -c '
+          set -euo pipefail
+          yarn install --frozen-lockfile
+          chmod -R a+rX node_modules
+          ./node_modules/eslint/bin/eslint.js "app/javascript/**/*.js"
+        '
